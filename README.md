@@ -1,90 +1,163 @@
-# Salon booking bot
+# Salon Booking Bot
 
-Telegram booking bot built with Node.js, grammY, Cloudflare Workers and Cloudflare D1. The Worker receives Telegram updates through a webhook; D1 stores the schedule, clients, drafts and appointments. No local SQLite database is used at runtime.
+Appointment booking Telegram bot for salons/studios with live slot scheduling, rescheduling, waitlist, reviews, and `.ics` export on Cloudflare Workers + D1.
 
+## Features
 
-## Project structure
+- Interactive booking flow: service -> master -> date -> available time slot
+- Strict slot validation (`minLeadTimeMinutes`, `maxDaysAhead`, breaks, days off, race-safe inserts)
+- Reschedule, cancellation deadline checks, and automatic waitlist notifications on free slots
+- Automated 24h and 2h reminders via cron (`*/15 * * * *`) with atomic claim locking
+- Post-visit 1–5 star ratings and master average rating display
+- Admin panel: status transitions, pagination/filters, services & days-off CRUD, client notes, `.ics` export
+
+## Tech Stack
+
+- **Runtime:** Cloudflare Workers (`compatibilityDate: 2026-12-06`)
+- **Language:** Strict TypeScript (`<= 200` lines per source module)
+- **Bot Framework:** [grammY](https://grammy.dev/)
+- **Database:** Cloudflare D1 (parameterized SQL)
+- **Tests:** Node.js native test runner (`node --test`)
+- **CI:** GitHub Actions (`.github/workflows/ci.yml`)
+- **Scheduled Trigger:** `*/15 * * * *`
+
+## Architecture
 
 ```text
-salon-booking-bot/
-├── migrations/                 # Versioned D1 SQL migrations
-├── src/
-│   ├── app/                    # Composition root and webhook adapter
-│   ├── config/                 # Worker environment parsing and validation
-│   ├── features/
-│   │   ├── admin/              # Admin handlers and D1 repository
-│   │   ├── appointments/       # Client appointments and cancellation
-│   │   ├── booking/            # Booking flow, slots, keyboards and D1 repository
-│   │   └── menu/               # Main menu and contact details
-│   ├── shared/                 # Date/time and message formatting helpers
-│   └── index.js                # Cloudflare Worker entrypoint
-├── cloudflare.config.ts        # Worker, D1 binding, secrets and runtime settings
-└── seed.example.sql            # Example salon data for D1
+src/
+├── app
+│   ├── create-bot.ts
+│   └── webhook.ts
+├── config
+│   └── env.ts
+├── features
+│   ├── admin
+│   │   ├── catalog-handlers.ts
+│   │   ├── catalog-repository.ts
+│   │   ├── catalog-views.ts
+│   │   ├── handlers.ts
+│   │   ├── repository.ts
+│   │   ├── service.ts
+│   │   ├── types.ts
+│   │   └── views.ts
+│   ├── appointments
+│   │   ├── handlers.ts
+│   │   ├── repository.ts
+│   │   ├── service.ts
+│   │   └── types.ts
+│   ├── booking
+│   │   ├── callbacks.ts
+│   │   ├── confirmation-handlers.ts
+│   │   ├── draft-repository.ts
+│   │   ├── handlers.ts
+│   │   ├── keyboards.ts
+│   │   ├── repository.ts
+│   │   ├── schedule-repository.ts
+│   │   ├── selection-handlers.ts
+│   │   ├── service.ts
+│   │   ├── slots.ts
+│   │   ├── types.ts
+│   │   └── views.ts
+│   ├── menu
+│   │   ├── handlers.ts
+│   │   └── keyboards.ts
+│   ├── reminders
+│   │   └── service.ts
+│   ├── reviews
+│   │   └── service.ts
+│   └── waitlist
+│       └── service.ts
+├── shared
+│   ├── date-time.ts
+│   ├── html.ts
+│   ├── ics.ts
+│   ├── menu-labels.ts
+│   ├── notifications.ts
+│   ├── phone.ts
+│   └── telegram.ts
+└── index.ts
 ```
 
-Handlers translate Telegram updates into service calls. Services hold booking rules. Feature repositories own D1 queries. `src/app/create-bot.js` wires these pieces together; the Worker entrypoint only routes HTTP requests.
+## Environment Variables & Secrets
 
-## Included in this starter
+Copy `.dev.vars.example` to `.dev.vars` for local development. **Never commit `.dev.vars` or real tokens.**
 
-- Service, master, weekly schedule, breaks and days-off tables.
-- Booking flow for service, master, date, time, name and phone.
-- Local-time slot generation with a minimum lead time and service duration.
-- Appointment overlap checks and a final availability check before confirmation.
-- Client future appointments and cancellation deadline.
-- Admin allowlist and a basic `/admin` list of upcoming appointments.
-- Booking draft timeout (30 minutes), webhook secret validation and admin notifications.
+| Name | Type | Description |
+|---|---|---|
+| `BOT_TOKEN` | Secret | Required secret configured via Cloudflare Dashboard / `cf deploy --secrets-file` |
+| `WEBHOOK_SECRET` | Secret | Required secret configured via Cloudflare Dashboard / `cf deploy --secrets-file` |
+| `BOT_ID` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `PUBLIC_URL` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `TIME_ZONE` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `SALON_ADDRESS` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `SALON_PHONE` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `SUPPORT_URL` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `ADMIN_IDS` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `MIN_LEAD_TIME_MINUTES` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `MAX_DAYS_AHEAD` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `CANCEL_DEADLINE_HOURS` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
+| `SLOT_STEP_MINUTES` | Var | Environment variable (set in `cloudflare.config.ts` or Cloudflare Dashboard) |
 
-Google Calendar, reminder delivery, rescheduling, full admin CRUD, and master/service deactivation notifications are not wired yet. There is no two-way Google Calendar sync in this starter.
+## Quick Start
 
-## Setup
+**Prerequisites:** Node.js >= 22.18 and a Cloudflare account.
 
-1. Install Node.js 22.18 or newer and dependencies:
+```bash
+npm install
+cp .dev.vars.example .dev.vars
+# Fill in your secrets in .dev.vars
+npm run typecheck
+npm test
+npm run dev
+```
 
-   ```sh
-   npm install
-   ```
+## Database Migrations
 
-2. Use the shared D1 database `salon-booking-db` in region EEUR. It is already created and bound by database ID in all four bot projects; do not create a separate database for this bot.
+Migrations are stored in `migrations/`:
 
-3. The salon schema is already applied remotely. For a local development database, run:
+- `migrations/0001_initial.sql`
+- `migrations/0002_enhancements.sql`
+- `migrations/0003_salon_enhancements.sql`
 
-   ```sh
-   npm run db:migrate:local
-   ```
+Replace `YOUR_D1_DATABASE_ID` in `cloudflare.config.ts` and `package.json` (or configure the `DB` binding in the Cloudflare Dashboard), then run:
 
-   The `DB` binding in `cloudflare.config.ts` refers to the shared database. Use `cf` CLI 1.0.0-rc.4 or newer for project commands; apply remote migrations only when this project gains a new migration.
+```bash
+npm run db:migrate:local
+npm run db:migrate:remote
+```
 
-4. Copy `.dev.vars.example` to `.dev.vars`, then set `BOT_TOKEN`, `WEBHOOK_SECRET`, the admin Telegram IDs, timezone, salon address and phone. Keep `.dev.vars` private; it is ignored by Git.
+## Deployment & Webhook
 
-5. Add real services, masters and weekly hours to D1 using the Cloudflare dashboard's D1 console. `seed.example.sql` shows the expected format; change the sample data before using it.
+Deploy via Cloudflare Workers (Dashboard GitHub integration or CLI):
 
-6. Start the local Worker:
+```bash
+npx cf deploy --secrets-file .dev.vars
+```
 
-   ```sh
-   npm run dev
-   ```
+Register your Telegram webhook using **your own** deployed Worker URL:
 
-   To receive local Telegram webhooks, expose the local URL through a secure HTTPS tunnel and register that URL with Telegram's `setWebhook` API. Telegram's `secret_token` must match `WEBHOOK_SECRET`.
+```bash
+curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://<YOUR_WORKER_DOMAIN>/webhook","secret_token":"<WEBHOOK_SECRET>"}'
+```
 
-6. For production, add `BOT_TOKEN` and `WEBHOOK_SECRET` as Worker secrets. Set salon details, timezone, admin IDs and booking rules in the `worker.env` section of `cloudflare.config.ts`, then deploy:
+Health check endpoint:
 
-   ```sh
-   npm run deploy
-   ```
+```text
+GET https://<YOUR_WORKER_DOMAIN>/health
+```
 
-   Register `https://<worker-name>.<your-subdomain>.workers.dev/webhook` with Telegram. Send the same value as `WEBHOOK_SECRET` in Telegram's `secret_token` parameter; the Worker checks it against the `X-Telegram-Bot-Api-Secret-Token` header. For example, submit `url=https://<worker-name>.<your-subdomain>.workers.dev/webhook` and `secret_token=<WEBHOOK_SECRET>` to `https://api.telegram.org/bot<TOKEN>/setWebhook`.
+Returns `200 OK` with `{"ok": true, "botId": "...", "db": "ok", "timestamp": "..."}` (or `503` if D1 is unreachable).
 
-## Rules and behavior
+## Testing
 
-- Store appointment timestamps in UTC; generate and display slots in `TIME_ZONE`.
-- Slots respect weekly working hours, breaks, one-off days off, service duration, `MIN_LEAD_TIME_MINUTES`, and active appointments.
-- Booking drafts expire after 30 minutes.
-- Cancellation is available until `CANCEL_DEADLINE_HOURS` before the appointment; late cancellations ask the client to contact the salon.
-- The booking confirmation checks availability again immediately before inserting the appointment.
-- Service name, price and master name are copied into the appointment row so historical records remain readable if catalog data changes.
+Unit tests (`tests/booking.test.ts`, `tests/enhancements.test.ts`, `tests/shared.test.ts`):
 
-## Bot commands
+```bash
+npm test
+```
 
-- `/start` — show the main menu.
-- `/cancel` — discard the current unfinished booking.
-- `/admin` — show upcoming appointments to an ID in `ADMIN_IDS`.
+## License
+
+[MIT](./LICENSE)

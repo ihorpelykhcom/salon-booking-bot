@@ -8,6 +8,7 @@ import {
   localTimeToUtc,
 } from '../src/shared/date-time.ts';
 import { normalizePhone } from '../src/shared/phone.ts';
+import { createBackendDB } from '../src/shared/backend-db.ts';
 
 test('localTimeToUtc converts winter and summer Europe/Kyiv times accurately', () => {
   // Winter (EET = UTC+2): 2026-01-15 10:00 -> 08:00Z
@@ -45,4 +46,44 @@ test('normalizePhone normalizes Ukrainian and international numbers to E.164', (
   assert.equal(normalizePhone('+48 500 600 700'), '+48500600700');
   assert.equal(normalizePhone('12345'), null);
   assert.equal(normalizePhone('abc'), null);
+});
+
+test('createBackendDB.batch infers statement modes and normalizes omitted results', async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedModes: string[] = [];
+
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as { statements: { mode: string }[] };
+    capturedModes = parsed.statements.map((s) => s.mode);
+    return new Response(
+      JSON.stringify({
+        results: [
+          { success: true, meta: { changes: 0, last_row_id: 0, rows_read: 0, rows_returned: 0 } },
+          { success: true, results: [{ id: 1 }], meta: { changes: 0, last_row_id: 0, rows_read: 1, rows_returned: 1 } },
+          { success: true, meta: { changes: 1, last_row_id: 5, rows_read: 0, rows_returned: 0 } },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const db = createBackendDB({
+      bot: 'salon-booking-bot',
+      backendApiUrl: 'https://demo.api.example.com',
+      internalApiSecret: 'test-secret',
+    });
+    const res = await db.batch([
+      db.prepare('SELECT id FROM appointments'),
+      db.prepare('UPDATE appointments SET status = ? RETURNING id').bind('confirmed'),
+      db.prepare('DELETE FROM booking_drafts WHERE telegram_id = ?').bind('1'),
+    ]);
+
+    assert.deepEqual(capturedModes, ['all', 'all', 'run']);
+    assert.deepEqual(res[0].results, []);
+    assert.deepEqual(res[1].results, [{ id: 1 }]);
+    assert.deepEqual(res[2].results, []);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
